@@ -70,6 +70,7 @@ lazy_static! {
     };
 }
 
+///映射匿名内存
 impl TaskManager {
     /// Run the first task in task list.
     ///
@@ -125,6 +126,20 @@ impl TaskManager {
         let inner = self.inner.exclusive_access();
         inner.tasks[inner.current_task].get_trap_cx()
     }
+
+    ///映射匿名页面
+    pub fn mmap_current(&self,start: usize,len: usize,permission: crate::mm::MapPermission,) -> bool {
+    let mut inner = self.inner.exclusive_access();
+    let cur = inner.current_task;
+    inner.tasks[cur].memory_set.mmap(start, len, permission)
+}
+
+///解除页面映射
+pub fn munmap_current(&self, start: usize, len: usize) -> bool {
+    let mut inner = self.inner.exclusive_access();
+    let cur = inner.current_task;
+    inner.tasks[cur].memory_set.munmap(start, len)
+}
 
     /// Change the current 'Running' task's program break
     pub fn change_current_program_brk(&self, size: i32) -> Option<usize> {
@@ -201,4 +216,14 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 /// Change the current 'Running' task's program break
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
+}
+
+///为当前任务映射匿名页面
+pub fn mmap_current(start: usize,len: usize,permission: crate::mm::MapPermission,) -> bool {
+    TASK_MANAGER.mmap_current(start, len, permission)
+}
+
+///接触映射
+pub fn munmap_current(start: usize, len: usize) -> bool {
+    TASK_MANAGER.munmap_current(start, len)
 }

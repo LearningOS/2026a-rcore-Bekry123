@@ -229,6 +229,139 @@ impl MemorySet {
             asm!("sfence.vma");
         }
     }
+
+    ///在当前地址空间映射一段匿名虚拟内容
+    pub fn mmap(&mut self,start: usize,len: usize,permission: MapPermission,) -> bool {
+    const USER_TOP: usize = 1usize << 38;
+
+    if start % PAGE_SIZE != 0 || start >= USER_TOP {
+        return false;
+    }
+
+    let end = match start.checked_add(len) {
+        Some(x) => x,
+        None => return false,
+    };
+
+    if end > USER_TOP {
+        return false;
+    }
+
+    // len == 0：合法，但不建立任何页
+    if len == 0 {
+        return true;
+    }
+
+    let start_vpn = VirtPageNum(start / PAGE_SIZE);
+    let end_vpn = VirtPageNum((end - 1) / PAGE_SIZE + 1);
+
+    for vpn in VPNRange::new(start_vpn, end_vpn) {
+        if self
+            .page_table
+            .translate(vpn)
+            .map_or(false, |pte| pte.is_valid())
+        {
+            return false;
+        }
+    }
+
+    self.insert_framed_area(start.into(), end.into(), permission);
+    true
+}
+
+///取消当前地址空间中一段虚拟内存的映射
+pub fn munmap(&mut self, start: usize, len: usize) -> bool {
+    if start % PAGE_SIZE != 0 {
+        return false;
+    }
+
+    let end = match start.checked_add(len) {
+        Some(x) => x,
+        None => return false,
+    };
+
+    if len == 0 {
+        return true;
+    }
+
+    let start_vpn = VirtPageNum(start / PAGE_SIZE);
+    let end_vpn = VirtPageNum((end - 1) / PAGE_SIZE + 1);
+
+    for vpn in VPNRange::new(start_vpn, end_vpn) {
+        if !self
+            .page_table
+            .translate(vpn)
+            .map_or(false, |pte| pte.is_valid())
+        {
+            return false;
+        }
+    }
+
+    self.unmap_range(start_vpn, end_vpn);
+    true
+}
+
+fn unmap_range(
+    &mut self,
+    start_vpn: VirtPageNum,
+    end_vpn: VirtPageNum,
+) {
+    let old_areas = core::mem::take(&mut self.areas);
+    let mut new_areas = Vec::new();
+
+    for mut area in old_areas {
+        let area_start = area.vpn_range.get_start();
+        let area_end = area.vpn_range.get_end();
+
+        if end_vpn <= area_start || area_end <= start_vpn {
+            new_areas.push(area);
+            continue;
+        }
+
+        let cut_start = if area_start < start_vpn {
+            start_vpn
+        } else {
+            area_start
+        };
+
+        let cut_end = if end_vpn < area_end {
+            end_vpn
+        } else {
+            area_end
+        };
+
+        for vpn in VPNRange::new(cut_start, cut_end) {
+            area.unmap_one(&mut self.page_table, vpn);
+        }
+
+        let right_frames = area.data_frames.split_off(&cut_end);
+        let left_frames = core::mem::take(&mut area.data_frames);
+
+        let map_type = area.map_type;
+        let map_perm = area.map_perm;
+
+        if area_start < cut_start {
+            new_areas.push(MapArea {
+                vpn_range: VPNRange::new(area_start, cut_start),
+                data_frames: left_frames,
+                map_type,
+                map_perm,
+            });
+        }
+
+        if cut_end < area_end {
+            new_areas.push(MapArea {
+                vpn_range: VPNRange::new(cut_end, area_end),
+                data_frames: right_frames,
+                map_type,
+                map_perm,
+            });
+        }
+    }
+
+    self.areas = new_areas;
+}
+    
     /// Translate a virtual page number to a page table entry
     pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         self.page_table.translate(vpn)

@@ -1,5 +1,17 @@
 //! Process management syscalls
-use crate::task::{change_program_brk, exit_current_and_run_next, suspend_current_and_run_next};
+use crate::config::PAGE_SIZE;
+use crate::mm::{
+    translated_byte_buffer, MapPermission, PageTable, PTEFlags, VirtAddr,
+};
+use crate::task::{
+    change_program_brk,
+    current_user_token,
+    exit_current_and_run_next,
+    mmap_current,
+    munmap_current,
+    suspend_current_and_run_next,
+};
+use crate::timer::get_time_us;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -25,28 +37,132 @@ pub fn sys_yield() -> isize {
 /// YOUR JOB: get time with second and microsecond
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
-    -1
+
+    let us = get_time_us();
+    let time = TimeVal {
+        sec: us / 1_000_000,
+        usec: us % 1_000_000,
+    };
+
+    let src = unsafe {
+        core::slice::from_raw_parts(
+            &time as *const TimeVal as *const u8,
+            core::mem::size_of::<TimeVal>(),
+        )
+    };
+
+    let buffers = translated_byte_buffer(
+        current_user_token(),
+        ts as *const u8,
+        src.len(),
+    );
+
+    let mut offset = 0;
+    for buffer in buffers {
+        let len = buffer.len();
+        buffer.copy_from_slice(&src[offset..offset + len]);
+        offset += len;
+    }
+
+    0
 }
 
 /// TODO: Finish sys_trace to pass testcases
 /// HINT: You might reimplement it with virtual memory management.
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
+pub fn sys_trace(
+    trace_request: usize,
+    id: usize,
+    data: usize,
+) -> isize {
     trace!("kernel: sys_trace");
-    -1
+
+    let va = VirtAddr::from(id);
+    let page_table = PageTable::from_token(current_user_token());
+
+    let pte = match page_table.translate(va.floor()) {
+        Some(pte) if pte.is_valid() => pte,
+        _ => return -1,
+    };
+
+    let flags = pte.flags();
+
+    if (flags & PTEFlags::U) == PTEFlags::empty() {
+        return -1;
+    }
+
+    let offset = va.page_offset();
+    let bytes = pte.ppn().get_bytes_array();
+
+    match trace_request {
+        0 => {
+            if (flags & PTEFlags::R) == PTEFlags::empty() {
+                -1
+            } else {
+                bytes[offset] as isize
+            }
+        }
+        1 => {
+            if (flags & PTEFlags::W) == PTEFlags::empty() {
+                -1
+            } else {
+                bytes[offset] = data as u8;
+                0
+            }
+        }
+        _ => -1,
+    }
 }
 
 // YOUR JOB: Implement mmap.
-pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!("kernel: sys_mmap NOT IMPLEMENTED YET!");
-    -1
+pub fn sys_mmap(
+    start: usize,
+    len: usize,
+    prot: usize,
+) -> isize {
+    trace!("kernel: sys_mmap");
+
+    if start % PAGE_SIZE != 0 {
+        return -1;
+    }
+
+    if prot & !0x7 != 0 || prot & 0x7 == 0 {
+        return -1;
+    }
+
+    let mut permission = MapPermission::U;
+
+    if prot & 0x1 != 0 {
+        permission |= MapPermission::R;
+    }
+    if prot & 0x2 != 0 {
+        permission |= MapPermission::W;
+    }
+    if prot & 0x4 != 0 {
+        permission |= MapPermission::X;
+    }
+
+    if mmap_current(start, len, permission) {
+        0
+    } else {
+        -1
+    }
 }
 
 // YOUR JOB: Implement munmap.
-pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!("kernel: sys_munmap NOT IMPLEMENTED YET!");
-    -1
+pub fn sys_munmap(start: usize, len: usize) -> isize {
+    trace!("kernel: sys_munmap");
+
+    if start % PAGE_SIZE != 0 {
+        return -1;
+    }
+
+    if munmap_current(start, len) {
+        0
+    } else {
+        -1
+    }
 }
 /// change data segment size
 pub fn sys_sbrk(size: i32) -> isize {
