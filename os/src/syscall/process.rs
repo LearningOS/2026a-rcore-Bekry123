@@ -71,12 +71,15 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
 
 /// TODO: Finish sys_trace to pass testcases
 /// HINT: You might reimplement it with virtual memory management.
-pub fn sys_trace(
-    trace_request: usize,
-    id: usize,
-    data: usize,
-) -> isize {
+pub fn sys_trace(trace_request: usize,id: usize,data: usize,) -> isize {
     trace!("kernel: sys_trace");
+    if trace_request == 2 {
+        return crate::task::current_syscall_count(id);
+    }
+
+    if trace_request > 2 {
+        return -1;
+    }
 
     let va = VirtAddr::from(id);
     let page_table = PageTable::from_token(current_user_token());

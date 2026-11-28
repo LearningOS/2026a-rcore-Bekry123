@@ -170,6 +170,30 @@ pub fn munmap_current(&self, start: usize, len: usize) -> bool {
     }
 }
 
+/// 记录当前任务的一次系统调用。
+pub fn record_syscall(syscall_id: usize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+
+    if let Some(count) = inner.tasks[current]
+        .syscall_times
+        .get_mut(syscall_id)
+    {
+        *count += 1;
+    }
+}
+
+/// 查询当前任务指定系统调用的累计次数。
+pub fn current_syscall_count(syscall_id: usize) -> isize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+
+    match inner.tasks[current].syscall_times.get(syscall_id) {
+        Some(count) => *count as isize,
+        None => -1,
+    }
+}
+
 /// Run the first task in task list.
 pub fn run_first_task() {
     TASK_MANAGER.run_first_task();
